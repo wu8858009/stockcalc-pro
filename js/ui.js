@@ -513,9 +513,16 @@
         continue;
       }
       const color = q.price > q.prev ? "var(--GAIN)" : q.price < q.prev ? "var(--LOSS)" : "var(--TEXT)";
-      r.cells.forEach((c, i) => { if (c && !keep.includes(i)) c.color = color; });
+      r.cells.forEach((c, i) => { if (c && !keep.includes(i)) c.color = U.signColor(c.text) || color; });
     }
     return rows;
+  };
+  // 有正負號的數字（損益、報酬率、漲跌）照自己的正負上色：負綠、正紅、零不變色（同電腦版 sign_color）
+  U.signColor = function (text) {
+    const t = String(text == null ? "" : text).trim();
+    if (!/^[+\-−]\d/.test(t)) return null;
+    if (!/[1-9]/.test(t)) return "var(--TEXT)";
+    return t[0] === "+" ? "var(--GAIN)" : "var(--LOSS)";
   };
   U.pnl = (x) => (x > 0.0001 ? "var(--GAIN)" : x < -0.0001 ? "var(--LOSS)" : null);
   U.probColor = (p) => (p >= 0.55 ? "var(--GAIN)" : p <= 0.45 ? "var(--LOSS)" : null);
