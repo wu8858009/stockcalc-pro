@@ -214,11 +214,10 @@
     }
     return lots.filter((x) => x[1] > 0);
   }
+  const DIV_TALLY_START = "2026-04-21";
   function heldPeriodDividends(transactions, dividends, symbol, divRows, settings, todayIso) {
     todayIso = todayIso || today();
-    const y0 = +todayIso.slice(0, 4), m0 = +todayIso.slice(5, 7), d0 = +todayIso.slice(8, 10);
-    const [y, mth] = m0 > 6 ? [y0, m0 - 6] : [y0 - 1, m0 + 6];
-    const since = y + "-" + String(mth).padStart(2, "0") + "-" + String(Math.min(d0, monthDays(y, mth))).padStart(2, "0");
+    const since = DIV_TALLY_START;      // 元大「配息總額」從固定日期起累加（同電腦版 DIV_TALLY_START）
     const lots = fifoLots(transactions, symbol);
     if (!lots.length || !divRows || !divRows.length) return [0.0, 0];
     const first = lots[0][0];

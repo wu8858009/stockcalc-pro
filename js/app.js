@@ -117,7 +117,7 @@
     init() {
       const s = App.store.settings;
       this.seg = U.seg(["含息", "不含息"], (i) => App.setPlMode(i === 0));
-      this.seg.buttons[0].dataset.tip = "含息：成本扣掉目前持股在持有期間、最近 6 個月內除息的配息總額，損益與報酬率包含配息（和元大 App「含息」相同）\n快捷鍵：Ctrl+I";
+      this.seg.buttons[0].dataset.tip = "含息：成本扣掉目前持股在持有期間、2026-04-21 以後除息的配息總額，損益與報酬率包含配息（和元大 App「含息」相同）\n快捷鍵：Ctrl+I";
       this.seg.buttons[1].dataset.tip = "不含息：損益、報酬率只看股價差，不算配息\n快捷鍵：Ctrl+I";
       this.chkClosed = U.check("顯示已出清股票", s.show_closed, (on) => { App.store.settings.show_closed = on; App.store.save(); App.fillHoldings(); }, T.WIDGET_TIPS["顯示已出清股票"]);
       this.lblErr = el("span", { style: { color: "var(--GAIN)" } });
