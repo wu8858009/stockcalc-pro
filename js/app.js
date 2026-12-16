@@ -236,7 +236,7 @@
     const s = App.store.settings, withDiv = s.pl_with_div !== false, hd = hv.held_div || 0;
     const target = withDiv ? h.cost - hd : h.cost;
     const p = C.breakevenSellPrice(sym, h.shares, target, s);
-    if (p === null) return cell("0.00", 0, { color: "var(--GAIN)", cls: "box", tip: `配息總額 ${money(hd)} 已經超過付出成本 ${money(h.cost)}，任何價格賣出都不虧。` });
+    if (p === null) return cell("0.00", 0, { color: "var(--GAIN)", tip: `配息總額 ${money(hd)} 已經超過付出成本 ${money(h.cost)}，任何價格賣出都不虧。` });
     const price = hv.price, up = !!(price && price >= p);
     const est = C.sellNowEstimate(sym, h.shares, p, s);
     const lines = [`賣出不虧價（${withDiv ? "含息" : "不含息"}）：${money(h.shares)} 股全部以 ${f2(p)} 以上賣出就不會虧錢。`,
@@ -244,7 +244,7 @@
     if (withDiv && hd) lines.push(`成本 ${money(target)} ＝ 付出成本 ${money(h.cost)} − 配息總額 ${money(hd)}`);
     if (price) lines.push(up ? `現價 ${f2(price)} 已經高於不虧價，現在賣就有賺。` : `現價 ${f2(price)}，還要漲 ${f2(p - price)} 元（${C.signed((p - price) / price * 100, 2)}%）才不虧。`);
     lines.push("手續費用你在設定裡的折扣與最低手續費，整股和零股分開算（同「現在賣出實賺」）。");
-    return cell(f2(p), p, { color: up ? "var(--GAIN)" : null, bold: up, cls: "box", tip: lines.join("\n") });
+    return cell(f2(p), p, { color: up ? "var(--GAIN)" : null, bold: up, tip: lines.join("\n") });
   }
   function sellCell(sym, h, hv) {
     const s = App.store.settings, sell = hv.sell, withDiv = s.pl_with_div !== false, val = hv.sell_profit, disc = s.fee_discount;
@@ -259,7 +259,7 @@
     if (withDiv) lines.push(`＋ 配息總額 ${money(hd)} ＝ 含息實賺 ${signed(val)}`);
     else if (hd) lines.push(`（另外持有期間已領配息 ${money(hd)}，切到「含息」會加進來）`);
     lines.push("和「損益」欄不同：損益欄照元大 App 用不打折手續費估算；這欄用你設定的手續費折扣，是真的賣掉會拿到的錢。");
-    return cell(signed(val), val, { color: U.pnl(val), bold: true, tip: lines.join("\n") });
+    return cell(signed(val), val, { color: U.pnl(val), bold: true, cls: "box", tip: lines.join("\n") });
   }
   App.holdMenu = function (sym, x, y) {
     const items = [];
