@@ -122,10 +122,11 @@
       this.chkClosed = U.check("顯示已出清股票", s.show_closed, (on) => { App.store.settings.show_closed = on; App.store.save(); App.fillHoldings(); }, T.WIDGET_TIPS["顯示已出清股票"]);
       this.lblErr = el("span", { style: { color: "var(--GAIN)" } });
       const top = el("div", { cls: "row" }, this.seg, el("span", { style: { width: "12px" } }), this.chkClosed, this.lblErr, el("span", { cls: "grow" }), el("span", { cls: "menuHint" }, U.menuHint() + "可快速買進／賣出／記股利"));
-      const sort = s.sort_hold || [5, 0];
-      this.table = new U.Table(["代號", "名稱", "股數", "平均成本", "總成本", "現價", "漲跌", "市值", "未實現損益", "報酬率", "現在賣出實賺",
+      if (!s.sort_hold2 && s.sort_hold) s.sort_hold2 = [s.sort_hold[0] >= 11 ? s.sort_hold[0] + 1 : s.sort_hold[0], s.sort_hold[1]];   // 第 11 欄起多了「賣出不虧價」
+      const sort = s.sort_hold2 || [5, 0];
+      this.table = new U.Table(["代號", "名稱", "股數", "平均成本", "總成本", "現價", "漲跌", "市值", "未實現損益", "報酬率", "現在賣出實賺", "賣出不虧價",
         "已實現損益", "現金股利", "含息總損益", "佔比", "下一交易日上漲機率", "配息"],
-        { flashCol: 5, sortCol: sort[0], sortAsc: sort[1] === 0, onSort: (c, asc) => { App.store.settings.sort_hold = [c, asc ? 0 : 1]; App.store.save(); },
+        { flashCol: 5, sortCol: sort[0], sortAsc: sort[1] === 0, onSort: (c, asc) => { App.store.settings.sort_hold2 = [c, asc ? 0 : 1]; App.store.save(); },
           onDbl: (r) => App.showTxOf(r.cells[0].text), onMenu: (r, x, y) => App.holdMenu(r && r.cells[0].text, x, y),
           onKey: (e, r) => { if (e.key === "Enter" && r) App.showTxOf(r.cells[0].text); } });
       this.table.setHeaderTips(T.HEADER_TIPS);
@@ -135,7 +136,7 @@
   };
   App.updateHoldHeaders = function () {
     const tag = App.store.settings.pl_with_div !== false ? "（含息）" : "";
-    [[3, "成本均價"], [4, "持有成本"], [8, "損益"], [9, "報酬率"], [10, "現在賣出實賺"]].forEach(([c, n]) => { HoldPage.table.headers[c] = n + tag; });
+    [[3, "成本均價"], [4, "持有成本"], [8, "損益"], [9, "報酬率"], [10, "現在賣出實賺"], [11, "賣出不虧價"]].forEach(([c, n]) => { HoldPage.table.headers[c] = n + tag; });
     HoldPage.table.renderHead();
     HoldPage.seg.setOn(tag ? 0 : 1);
   };
@@ -206,12 +207,13 @@
           tip: withDiv ? `不含息損益 ${signed(hv.raw_unreal)} ＋ 配息總額 ${signed(hd)}（${hv.held_div_n || 0} 次）＝ 含息損益 ${signed(hv.unreal)}` : `不含息。持有期間另已領股利 ${signed(hd)}` }) : na(),
         hv.pct !== null ? cell(C.signed(hv.pct, 2) + "%", hv.pct, { color: U.pnl(hv.pct) }) : na(),
         hv.sell ? sellCell(sym, h, hv) : na(),
+        h.shares > 0 ? breakevenCell(sym, h, hv) : na(),
         cell(signed(h.realized), h.realized, { color: U.pnl(h.realized) }), cell(money(h.div_cash), h.div_cash),
         cell(signed(total), total, { color: U.pnl(total), bold: true }),
         hv.mv && tMv ? cell(C.fixed(hv.mv / tMv * 100, 1) + "%", hv.mv / tMv) : na(),
         App.predCell(sym), App.divCell(sym)] });
     }
-    U.tintRows(rows, App.store.prices, 0, [10, 15, 16]);
+    U.tintRows(rows, App.store.prices, 0, [10, 11, 16, 17]);
     HoldPage.table.setRows(rows);
     const cd = App.cards, mode = withDiv ? "含息" : "不含息";
     cd.cost.title(withDiv ? "持有成本（含息）" : "持股總成本");
@@ -230,6 +232,20 @@
     HoldPage.lblErr.textContent = App.errors.length ? "⚠ " + App.errors.slice(0, 3).map((e) => e.msg).join("；") : "";
     document.title = tCost ? `${signed(tUnR)}（${C.signed(tExact / tCost * 100, 2)}%）· ${APP_NAME}` : `${APP_NAME} ${EDITION}`;
   };
+  function breakevenCell(sym, h, hv) {
+    const s = App.store.settings, withDiv = s.pl_with_div !== false, hd = hv.held_div || 0;
+    const target = withDiv ? h.cost - hd : h.cost;
+    const p = C.breakevenSellPrice(sym, h.shares, target, s);
+    if (p === null) return cell("0.00", 0, { color: "var(--GAIN)", tip: `配息總額 ${money(hd)} 已經超過付出成本 ${money(h.cost)}，任何價格賣出都不虧。` });
+    const price = hv.price, up = !!(price && price >= p);
+    const est = C.sellNowEstimate(sym, h.shares, p, s);
+    const lines = [`賣出不虧價（${withDiv ? "含息" : "不含息"}）：${money(h.shares)} 股全部以 ${f2(p)} 以上賣出就不會虧錢。`,
+      `以 ${f2(p)} 賣：實際拿回 ${money(est.net)}（扣手續費 ${money(est.fee)}、證交稅 ${money(est.tax)}） − 成本 ${money(target)} ＝ ${signed(est.net - target)}`];
+    if (withDiv && hd) lines.push(`成本 ${money(target)} ＝ 付出成本 ${money(h.cost)} − 配息總額 ${money(hd)}`);
+    if (price) lines.push(up ? `現價 ${f2(price)} 已經高於不虧價，現在賣就有賺。` : `現價 ${f2(price)}，還要漲 ${f2(p - price)} 元（${C.signed((p - price) / price * 100, 2)}%）才不虧。`);
+    lines.push("手續費用你在設定裡的折扣與最低手續費，整股和零股分開算（同「現在賣出實賺」）。");
+    return cell(f2(p), p, { color: up ? "var(--GAIN)" : null, bold: up, tip: lines.join("\n") });
+  }
   function sellCell(sym, h, hv) {
     const s = App.store.settings, sell = hv.sell, withDiv = s.pl_with_div !== false, val = hv.sell_profit, disc = s.fee_discount;
     const lines = [`如果現在以 ${f2(hv.price)} 把 ${money(h.shares)} 股全部賣掉：`];

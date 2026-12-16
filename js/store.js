@@ -7,7 +7,7 @@
   // 只存在這台裝置、不同步的設定（視窗、排序、圖表偏好、自動更新頻率、元大帳號等）
   const LOCAL_KEYS = ["window_maximized", "tray_close", "autostart", "tray_hint_shown", "relay_web_orders",
     "yuanta_enabled", "yuanta_account", "yuanta_id", "yuanta_pass", "yuanta_dll_dir", "yuanta_env",
-    "sort_hold", "sort_watch", "chart_range", "chart_mode", "chart_mas", "chart_pred", "chart_levels",
+    "sort_hold", "sort_hold2", "sort_watch", "chart_range", "chart_mode", "chart_mas", "chart_pred", "chart_levels",
     "hot_exchange", "hot_rank", "hot_limit", "hot_kind", "hot_etf_type", "auto_refresh", "refresh_sec", "only_trading_hours", "notify_popup",
     "order_enabled", "order_auto_import", "trigger_orders"];
   const LS = { token: "sc_token", pending: "sc_pending", local: "sc_local", cache: "sc_cache", remember: "sc_remember", prices: "sc_prices" };

@@ -108,6 +108,26 @@
     const amount = orders.reduce((a, o) => a + o.amount, 0), fee = orders.reduce((a, o) => a + o.fee, 0), tax = orders.reduce((a, o) => a + o.tax, 0);
     return { orders, amount, fee, tax, net: amount - fee - tax, tax_rate: rate };
   }
+  // 賣出不虧價（同電腦版 breakeven_sell_price）
+  function breakevenSellPrice(symbol, shares, target, s) {
+    if (shares <= 0 || target <= 0) return null;
+    const etf = isEtf(symbol), rate = sellTaxRate(symbol);
+    const ok = (x) => sellNowEstimate(symbol, shares, x, s).net >= target - 1e-9;
+    let p = Math.max(0.01, target / shares / (1 - FEE_RATE * s.fee_discount / 10 - rate));
+    const t = tickSize(p, etf);
+    p = pyRound(trunc(p / t + 1e-9) * t, 2);
+    for (let i = 0; i < 100000; i++) {
+      if (!ok(p)) break;
+      const q = pyRound(p - tickSize(p - 1e-6, etf), 2);
+      if (q <= 0 || !ok(q)) return p;
+      p = q;
+    }
+    for (let i = 0; i < 100000; i++) {
+      p = pyRound(p + tickSize(p, etf), 2);
+      if (ok(p)) return p;
+    }
+    return null;
+  }
   function trialSell(transactions, dividends, symbol, shares, price, s) {
     const est = sellNowEstimate(symbol, shares, price, s);
     const fake = { id: "__trial__", date: "9999-12-31", symbol, name: "", type: "sell", shares, price, fee: est.fee, tax: est.tax };
@@ -589,7 +609,7 @@
   root.Core = {
     FEE_RATE, NHI_RATE, NHI_THRESHOLD, WEEKDAYS, FREQ_ORDER, DEFAULT_SETTINGS, NOW,
     pyRound, fixed, money, signed, f2, fnum, fnumSigned, twNow, now, today, hm, dayNum, isoOf, addDays, weekday, daysBetween, monthDays, shortDay, tsToTw,
-    isEtf, isBondEtf, sellTaxRate, calcFee, tradeAmount, calcTax, tickSize, sellNowEstimate, trialSell, priceForReturn,
+    isEtf, isBondEtf, sellTaxRate, calcFee, tradeAmount, calcTax, tickSize, sellNowEstimate, breakevenSellPrice, trialSell, priceForReturn,
     computePortfolio, sharesBefore, fifoLots, heldPeriodDividends, dividendPayout,
     classifyDividends, freqText, monthsText, divLabel,
     parseHolidays, TradingCalendar, CALENDAR, lastClosedTradingDay, recentMissingDays,
