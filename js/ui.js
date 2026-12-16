@@ -427,7 +427,7 @@
         tr.dataset.id = r.id;
         r.cells.forEach((c, ci) => {
           const ti = this.titleIdx.indexOf(ci);
-          const td = el("td", { cls: (c.left ? "l" : "") + (c.link ? " link" : "") + (ti >= 0 ? (this.titleIdx.length === 1 ? " t t1" : " t") : "") });
+          const td = el("td", { cls: (c.left ? "l" : "") + (c.link ? " link" : "") + (c.cls ? " " + c.cls : "") + (ti >= 0 ? (this.titleIdx.length === 1 ? " t t1" : " t") : "") });
           td.dataset.label = this.labels[ci] || "";
           if (c.html) td.innerHTML = c.html; else td.textContent = c.text;
           if (c.color && !r.cls) td.style.color = c.color;
