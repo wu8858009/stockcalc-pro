@@ -301,6 +301,28 @@
     if (!y || !m || !d || m > 12 || d > 31) throw new Error("bad date");
     return y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
   }
+  // 近 10 年每天收盤（未還原分割／配股）：{日期: 收盤}。Yahoo 會把分割前的價格調整，這裡乘回去，才和交易紀錄的股數對得起來
+  M.fetchRawCloses = async function (symbol, market) {
+    let lastErr = null;
+    for (const suf of sufsOf(market)) {
+      let data;
+      try { data = await getJson("https://query1.finance.yahoo.com/v8/finance/chart/" + q(symbol + suf) + "?range=10y&interval=1d&events=split", 3600); }
+      catch (e) { lastErr = e; continue; }
+      const res = (data.chart || {}).result;
+      if (!res || !res.length) continue;
+      const r = res[0], qq = r.indicators.quote[0], splits = [], out = {};
+      Object.values((r.events || {}).splits || {}).forEach((v) => { const k = +v.numerator / +v.denominator; if (k > 0 && isFinite(k)) splits.push([C.tsToTw(+v.date).date, k]); });
+      (r.timestamp || []).forEach((ts, i) => {
+        const c = qq.close[i];
+        if (c === null || c === undefined || c <= 0) return;
+        const d = C.tsToTw(ts).date;
+        let f = 1; splits.forEach(([sd, k]) => { if (d < sd) f *= k; });
+        out[d] = C.pyRound(c * f, 4);
+      });
+      if (Object.keys(out).length) return out;
+    }
+    throw new Error(`抓不到 ${symbol} 的歷史股價` + (lastErr ? `（${lastErr.message}）` : ""));
+  };
   // 證交所 ETF 即時預估淨值：{代號: {price, nav, prem, time}}（prem＝折溢價 %，正＝溢價）
   M.fetchEtfNav = async function () {
     const data = await getJson("https://mis.twse.com.tw/stock/data/all_etf.txt", 60), out = {};

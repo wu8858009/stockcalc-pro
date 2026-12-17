@@ -17,6 +17,8 @@
     grid: '<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/>',
     search: '<circle cx="9.5" cy="9.5" r="6.5"/><path d="M14 14l7 7"/>', dot: '<circle cx="12" cy="12" r="2.5"/>',
     spark: '<path d="M12 2l2 8 8 2-8 2-2 8-2-8-8-2 8-2z"/>',
+    bars: '<path d="M3 21h18"/><rect x="5" y="12" width="3.5" height="8" rx="1"/><rect x="10.5" y="7" width="3.5" height="13" rx="1"/><rect x="16" y="3" width="3.5" height="17" rx="1"/>',
+    trend: '<path d="M3 3v18h18"/><path d="M6 16l4-5 3.5 3L20 6"/><path d="M16 6h4v4"/>',
     pulse: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M5 12.5h4l1.5-4 2.5 8 1.5-5.5 1 1.5H19"/>',
     calc: '<rect x="5" y="2.5" width="14" height="19" rx="2"/><rect x="8" y="5.5" width="8" height="4"/><path d="M9 13h.01M15 13h.01M9 17.5h.01M15 17.5h.01"/>',
     bolt: '<path d="M13 2L5 13h6l-1 9 9-12h-6z"/>',
@@ -24,7 +26,7 @@
     help: '<circle cx="12" cy="12" r="9"/><path d="M9.3 9.5c0-3 5.7-3 5.5.1-.2 2.2-2.8 2.2-2.8 4.6M12 17.3h.01"/>',
   };
   const NAV_ICONS = { 目前持股: "pie", 自選觀察: "star", 熱門股票: "fire", 走勢圖: "chart", 交易紀錄: "list", 交割款: "calendar", 已實現損益: "check",
-    股利紀錄: "coin", 配息分類: "grid", 除息查詢: "search", 漲跌預測: "spark", "AI 健檢": "pulse", 買賣試算: "calc", 連線下單: "bolt", 設定: "gear", 使用說明: "help" };
+    股利紀錄: "coin", 配息分類: "grid", 股利報表: "bars", 資產走勢: "trend", 除息查詢: "search", 漲跌預測: "spark", "AI 健檢": "pulse", 買賣試算: "calc", 連線下單: "bolt", 設定: "gear", 使用說明: "help" };
 
   // ================= App =================
   const App = window.App = Object.assign(window.App || {}, {      // 各頁面的類別先掛在 window.App 上
@@ -122,7 +124,8 @@
       this.seg.buttons[1].dataset.tip = "不含息：損益、報酬率只看股價差，不算配息\n快捷鍵：Ctrl+I";
       this.chkClosed = U.check("顯示已出清股票", s.show_closed, (on) => { App.store.settings.show_closed = on; App.store.save(); App.fillHoldings(); }, T.WIDGET_TIPS["顯示已出清股票"]);
       this.lblErr = el("span", { style: { color: "var(--GAIN)" } });
-      const top = el("div", { cls: "row" }, this.seg, el("span", { style: { width: "12px" } }), this.chkClosed, this.lblErr, el("span", { cls: "grow" }), el("span", { cls: "menuHint" }, U.menuHint() + "可快速買進／賣出／記股利"));
+      const top = el("div", { cls: "row" }, this.seg, el("span", { style: { width: "12px" } }), this.chkClosed, this.lblErr, el("span", { cls: "grow" }),
+        U.btn("元大庫存對帳…", () => App.statementDialog(), "", "貼上元大寄來的「投資明細」email，和程式的持股逐檔比對股數"), el("span", { cls: "menuHint" }, U.menuHint() + "可快速買進／賣出／記股利"));
       if (!s.sort_hold2 && s.sort_hold) s.sort_hold2 = [s.sort_hold[0] >= 11 ? s.sort_hold[0] + 1 : s.sort_hold[0], s.sort_hold[1]];   // 第 11 欄起多了「賣出不虧價」
       const sort = s.sort_hold2 || [5, 0];
       this.table = new U.Table(["代號", "名稱", "股數", "平均成本", "總成本", "現價", "漲跌", "市值", "未實現損益", "報酬率", "現在賣出實賺", "賣出不虧價",
@@ -331,6 +334,43 @@
     const errs = C.computePortfolio(rest, App.store.dividends).errors;
     if (errs.length && !await U.ask("刪除後會造成賣出股數不足：\n" + errs.slice(0, 5).map((e) => e.msg).join("\n") + "\n\n仍要刪除？")) return;
     App.store.transactions = rest; App.afterChange();
+  };
+  // 元大庫存對帳（同電腦版 StatementDialog）
+  App.statementDialog = function () {
+    const d = new U.Dialog("元大庫存對帳", { width: "min(960px, 96vw)" });
+    const inp = el("textarea", { placeholder: "在這裡貼上元大「投資明細」email 的內容…", style: { width: "100%", height: "120px", boxSizing: "border-box" } });
+    const file = el("input", { type: "file", accept: ".html,.htm,.txt,.csv", style: { display: "none" } });
+    const sum = el("div", { style: { fontWeight: "bold", margin: "6px 0" } });
+    const tbl = new U.Table(["代號", "名稱", "對帳單股數", "程式股數（已交割）", "差異", "收盤價", "對帳單市值", "程式市值", "結果"], { sortable: false });
+    const run = () => {
+      const stmt = C.parseYuantaStatement(C.statementText(inp.value));
+      if (!stmt.rows.length) { sum.textContent = "⚠ 找不到庫存明細，請確認貼上的是元大「投資明細」的內容（要包含代碼、名稱、集保數量那張表）。"; sum.style.color = "var(--GAIN)"; tbl.setRows([]); return; }
+      const st = App.store, names = {};
+      Object.keys(App.holdings).forEach((s) => { names[s] = App.stockName(s); });
+      const res = C.compareStatement(stmt, st.transactions, st.dividends, names);
+      tbl.setRows(res.map((e, i) => { const ok = e.status.startsWith("相符"); return { id: i, cells: [
+        cell(e.sym, e.sym, { left: true, bold: true }), cell(e.name, e.name, { left: true }), cell(money(e.stmt), e.stmt), cell(money(e.settled), e.settled),
+        cell(e.diff ? (e.diff > 0 ? "+" : "") + money(e.diff) : "—", e.diff, { color: e.diff ? "var(--GAIN)" : null }),
+        cell(e.close ? String(+e.close) : "—", e.close || 0), cell(e.mv !== null ? money(e.mv) : "—", e.mv || 0), cell(e.app_mv !== null ? money(e.app_mv) : "—", e.app_mv || 0),
+        cell(e.status + (e.traded !== e.settled ? `（成交日計 ${money(e.traded)} 股）` : ""), e.status, { left: true, bold: true, color: ok ? "var(--LOSS)" : "var(--GAIN)" })] }; }));
+      const bad = res.filter((e) => !e.status.startsWith("相符"));
+      sum.textContent = `${stmt.date || "（沒有日期）"} 的對帳單 ${stmt.rows.length} 檔${stmt.total ? `，對帳單市值合計 ${money(stmt.total)} 元` : ""}：`
+        + (bad.length ? `⚠ ${bad.length} 檔不符：` + bad.map((e) => `${e.sym} ${e.status}`).join("、") : "✓ 全部相符");
+      sum.style.color = bad.length ? "var(--GAIN)" : "var(--LOSS)";
+    };
+    file.onchange = async () => {
+      const f = file.files[0]; if (!f) return;
+      const buf = await f.arrayBuffer();
+      let t = new TextDecoder("utf-8").decode(buf);
+      if (t.includes("�")) { try { t = new TextDecoder("big5").decode(buf); } catch (_e) { /* 瀏覽器不支援 big5 */ } }
+      inp.value = C.statementText(t); run();
+    };
+    d.body.append(U.hint("把元大寄來的「投資明細」email 內容全選複製（Ctrl+A、Ctrl+C）貼到下面，或開啟存下來的 .html／.txt，再按「比對」。只在這個瀏覽器處理，不會上傳。"),
+      inp, el("div", { cls: "row" }, U.btn("開啟檔案…", () => file.click()), U.btn("比對", run, "primary"), file), sum, tbl.el,
+      U.hint("集保數量只含已交割的股票（成交後第 2 個營業日交割），所以程式端用交割日在對帳日以前的交易計算；股數不同時，到「交易紀錄」檢查是否漏記或多記，零股、配股也要記。"));
+    d.foot.append(el("button", { onclick: () => d.reject() }, "關閉"));
+    inp.addEventListener("paste", () => setTimeout(run, 0));
+    d.exec();
   };
   App.exportTx = function () {
     const lines = [["日期", "交割日", "類型", "代號", "名稱", "股數", "成交價", "成交金額", "手續費", "證交稅", "淨收付", "備註"]];
@@ -890,10 +930,13 @@
     App.watch = new App.WatchPage(); App.addPage("自選觀察", App.watch);
     App.hot = new App.HotPage(); App.addPage("熱門股票", App.hot);
     App.chart = new App.ChartPage(); App.addPage("走勢圖", App.chart);
-    App.addPage("交易紀錄", TxPage); App.addPage("交割款", SettlePage); App.addPage("已實現損益", RealPage); App.addPage("股利紀錄", DivPage);
+    App.addPage("交易紀錄", TxPage); App.addPage("交割款", SettlePage); App.addPage("已實現損益", RealPage);
+    App.asset = new App.AssetPage(); App.addPage("資產走勢", App.asset);
+    App.addPage("股利紀錄", DivPage);
+    App.divreport = new App.DivReportPage(); App.addPage("股利報表", App.divreport);
     App.divclass = new App.DividendClassPage(); App.addPage("配息分類", App.divclass);
     App.exdiv = new App.ExDividendPage(); App.addPage("除息查詢", App.exdiv);
-    ["本期可領", "除權息預告", "個股股利查詢"].forEach((t, i) => App.addPage(t, App.exdiv, { index: i }));
+    ["本期可領", "除權息預告", "個股股利查詢", "入帳對帳"].forEach((t, i) => App.addPage(t, App.exdiv, { index: i }));
     App.health = new App.HealthPage(); App.addPage("AI 健檢", App.health);
     App.predict = new App.PredictPage(); App.addPage("漲跌預測", App.predict);
     App.calc = new App.CalcPage(); App.addPage("買賣試算", App.calc);

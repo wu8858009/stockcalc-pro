@@ -46,6 +46,8 @@ b, .bold { font-weight: 700; }
 #pageSub { color: var(--MUTED); font-size: 12px; }
 #topbar .spacer { flex: 1; }
 #cards { display: flex; gap: 8px; margin: 8px 0 0; }
+.cards { display: flex; gap: 8px; flex-wrap: wrap; }
+.cards > .card { flex: 1 1 150px; }
 .card { flex: 1; min-width: 0; background: linear-gradient(180deg, var(--CARD_TOP), var(--SURFACE)); border: 1px solid var(--BORDER);
   border-top: 2px solid var(--ACCENT); border-radius: 12px; padding: 10px 14px; }
 .card:hover { border-color: var(--BORDER2); border-top-color: var(--ACCENT_HOVER); }

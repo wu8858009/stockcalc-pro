@@ -131,10 +131,22 @@
       this.tQ.setHeaderTips(T.HEADER_TIPS);
       this.p3 = el("div", { cls: "col", style: { flex: "1", minHeight: "0" } },
         el("div", { cls: "row" }, this.qSym.input, U.btn("查詢", () => this.query(this.qSym.code()), "primary"), this.qSum), this.tQ.el);
-      this.el.append(this.p1, this.p2, this.p3);
+      // (4) 入帳對帳
+      this.rcYear = el("select", { onchange: () => this.fillRecon() });
+      this.rcBad = U.check("只看有問題的", false, () => this.fillRecon());
+      this.rcSum = el("span", { cls: "hint", style: { flex: "1" } });
+      this.tRc = new U.Table(["發放日", "代號", "名稱", "期別", "除息日", "每股", "可領股數", "應領實領", "已記錄", "差額", "對帳結果"],
+        { onDbl: () => this.reconFix(), onKey: (e) => { if (e.key === "Enter") this.reconFix(); } });
+      this.p4 = el("div", { cls: "col", style: { flex: "1", minHeight: "0" } },
+        el("div", { cls: "row" }, el("span", {}, "年度"), this.rcYear, this.rcBad, U.btn("補記選取的", () => this.reconFix()), this.rcSum), this.tRc.el,
+        U.hint("應領實領＝除息日前一天持股 × 每股股利（元以下捨去）－二代健保－匯費。把銀行存摺／元大的入帳金額和「已記錄」比對；「未記錄」可選取後按「補記選取的」（或連按兩下）記到股利紀錄。差 1 元以內算相符。"));
+      this.rcRows = [];
+      this.reminded = new Set(U.ls.get("sc_reminded", []));
+      setInterval(() => this.checkReminders(), 3600000);
+      this.el.append(this.p1, this.p2, this.p3, this.p4);
       this.selectSub(0);
     }
-    selectSub(i) { this.sub = i; [this.p1, this.p2, this.p3].forEach((p, k) => p.classList.toggle("hidden", k !== i)); }
+    selectSub(i) { this.sub = i; [this.p1, this.p2, this.p3, this.p4].forEach((p, k) => p.classList.toggle("hidden", k !== i)); if (i === 3) this.fillRecon(); }
     currentSub() { return this.sub; }
     save() { U.ls.set("sc_cashdiv", this.cache); }
     stale(sym, hours) { const c = this.cache[sym]; return !c || !c.t || Date.now() - c.t > (hours || 12) * 3600000; }
@@ -156,6 +168,8 @@
       Object.keys(got).forEach((s) => { this.cache[s] = { fetched: stamp, t: Date.now(), rows: got[s] }; });
       if (Object.keys(got).length) { this.save(); this.App.clearHeldDiv(); this.App.fillHoldings(); this.App.autoRecordDividends(); }
       this.fillCurrent();
+      if (this.sub === 3) this.fillRecon();
+      this.checkReminders();
       if (errs.length) U.status(`部分股利資料查詢失敗：${errs.slice(0, 3).join("；")}`, 8000);
     }
     currentEvents() {
@@ -212,13 +226,63 @@
       await this.App.addDiv(sym, { date: e.pay || e.ex, cash: e.net, note });
       this.fillCurrent();
     }
+    // ---------- 除息前／入帳提醒 ----------
+    checkReminders() {
+      const App = this.App, st = App.store;
+      if (st.settings.exdiv_notify === false || !Object.keys(this.cache).length) return;
+      const items = C.exdivReminders(App.holdings, this.cache, this.ann, st.settings, C.today(), +(st.settings.exdiv_notify_days || 3))
+        .concat(C.payReminders(st.transactions, st.dividends, this.cache, st.settings));
+      const fresh = items.filter((x) => !this.reminded.has(x[0]));
+      if (!fresh.length) return;
+      fresh.forEach((x) => this.reminded.add(x[0]));
+      if (fresh.length === 1) App.notify(fresh[0][1], fresh[0][2], null, "除息查詢");
+      else App.notify(`📅 ${fresh.length} 則除息／股利提醒`, fresh.slice(0, 4).map(([, t, b]) => `${t}：${b}`).join("\n").slice(0, 250), null, "除息查詢");
+      const cut = C.addDays(C.today(), -60);
+      U.ls.set("sc_reminded", [...this.reminded].filter((k) => k.split("|").pop() >= cut).sort());
+    }
+    // ---------- 入帳對帳 ----------
+    fillRecon() {
+      const App = this.App, st = App.store;
+      const all = C.reconcileDividends(st.transactions, st.dividends, this.cache, st.settings);
+      const years = [...new Set(all.map((e) => e.pay.slice(0, 4)))].sort().reverse();
+      const cur = this.rcYear.options.length ? this.rcYear.value : (years[0] || "");
+      this.rcYear.innerHTML = "";
+      this.rcYear.append(el("option", { value: "" }, "全部"), ...years.map((y) => el("option", { value: y }, y)));
+      this.rcYear.value = [""].concat(years).includes(cur) ? cur : (years[0] || "");
+      const y = this.rcYear.value, rowsY = all.filter((e) => e.pay.startsWith(y));
+      const bad = rowsY.filter((e) => !C.RECON_OK.includes(e.status));
+      const view = this.rcBad.input.checked ? bad : rowsY;
+      this.rcRows = view;
+      const COL = { 相符: "var(--LOSS)", "實領 0": "var(--MUTED)", 未記錄: "var(--WARN)", 金額不同: "var(--GAIN)", 重複記錄: "var(--GAIN)", 對不到配息: "var(--WARN)" };
+      this.tRc.setRows(view.map((e, i) => ({ id: i, cells: [
+        cell(e.pay, e.pay, { left: true }), cell(e.sym, e.sym, { left: true, bold: true }), cell(App.stockName(e.sym), "", { left: true }),
+        cell(e.period || "—", e.period, { left: true }), cell(e.ex ? C.shortDay(e.ex) : "—", e.ex, { left: true }),
+        cell(e.cash ? g(e.cash) : "—", e.cash), cell(e.shares ? money(e.shares) : "—", e.shares), cell(e.ex ? money(e.expect) : "—", e.expect),
+        cell(e.n ? money(e.got) : "—", e.got),
+        cell(e.n && e.ex && Math.abs(e.diff) >= 1 ? C.signed(e.diff) : "—", e.diff, { color: Math.abs(e.diff) >= 1 ? (e.diff > 0 ? "var(--GAIN)" : "var(--LOSS)") : null }),
+        cell(e.status + (e.n > 1 ? `（${e.n} 筆）` : ""), e.status, { left: true, bold: true, color: COL[e.status] })] })));
+      const ok = rowsY.filter((e) => C.RECON_OK.includes(e.status)).length, miss = rowsY.filter((e) => e.status === "未記錄");
+      const exp = rowsY.reduce((a, e) => a + (e.ex ? e.expect : 0), 0), got = rowsY.reduce((a, e) => a + e.got, 0);
+      this.rcSum.textContent = `${y || "全部"}：${rowsY.length} 筆，相符 ${ok}、有問題 ${bad.length}`
+        + (miss.length ? `（未記錄 ${miss.length} 筆共 ${money(miss.reduce((a, e) => a + e.expect, 0))} 元）` : "") + `；應領 ${money(exp)} 元、已記錄 ${money(got)} 元`;
+    }
+    async reconFix() {
+      const r = this.tRc.current();
+      if (!r) { U.info("請先在表格選一筆"); return; }
+      const e = this.rcRows[r.id];
+      if (!e || !e.ex) return;
+      if (e.status !== "未記錄") { U.info(`這筆是「${e.status}」，請到「股利紀錄」修改或刪除對應的紀錄。`); this.App.goPage("股利紀錄"); return; }
+      const note = `${e.period} 每股 ${g(e.cash)} × ${money(e.shares)} 股，除息 ${e.ex}`.trim();
+      await this.App.addDiv(e.sym, { date: e.pay, cash: e.expect, note });
+      this.fillRecon();
+    }
     async loadAnn(force) {
       if (this.ann.length && !force && this.annTime && Date.now() - this.annTime < 3600000) { this.fillAnn(); return; }
       this.bAnn.disabled = true; this.annSum.textContent = "下載除權息預告…";
       let rows = [], err = "";
       try { rows = await M.fetchExdivAnnouncements(); } catch (e) { err = e.message; }
       this.bAnn.disabled = false;
-      if (rows.length) { this.ann = rows; this.annTime = Date.now(); }
+      if (rows.length) { this.ann = rows; this.annTime = Date.now(); this.checkReminders(); }
       this.fillAnn();
       if (err) this.annSum.textContent = `下載失敗：${err}`;
     }

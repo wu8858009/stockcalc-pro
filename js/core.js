@@ -10,7 +10,7 @@
     fee_discount: 10.0, min_fee: 20, min_fee_odd: 20, auto_refresh: true, refresh_sec: 30, only_trading_hours: true,
     unreal_deduct_cost: true, notify_popup: true, order_enabled: false, order_max_amount: 100000, order_auto_import: true,
     est_fee_mode: "broker", show_closed: false, pl_with_div: true, div_fee: 10, div_nhi: true,
-    div_auto_record: true, div_auto_skip: [], health_notify: true,
+    div_auto_record: true, div_auto_skip: [], health_notify: true, exdiv_notify: true, exdiv_notify_days: 3,
   };
 
   // ---------- Python 相容的數字處理 ----------
@@ -288,6 +288,172 @@
     return out;
   }
 
+  // ---------- 入帳對帳／報稅／除息提醒（同電腦版 reconcile_dividends、tax_report、exdiv_reminders） ----------
+  const strCmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+  function matchDividendRecords(dividends, sym, rows) {
+    const byEx = {}, extra = [];
+    for (const r of rows) byEx[r.ex] = [];
+    const recs = dividends.filter((d) => d.symbol === sym && d.cash).map((d, i) => [d, i])
+      .sort((a, b) => strCmp(a[0].date, b[0].date) || a[1] - b[1]).map((x) => x[0]);
+    const pre = `auto-${sym}-`;
+    for (const d of recs) {
+      const rid = String(d.id || "");
+      if (rid.startsWith(pre) && byEx[rid.slice(pre.length)]) { byEx[rid.slice(pre.length)].push(d); continue; }
+      const cands = rows.filter((r) => r.ex <= d.date && d.date <= addDays(r.pay || r.ex, 20));
+      if (cands.length) {
+        const key = (r) => [Math.abs(dayNum(d.date) - dayNum(r.pay || r.ex)), r.ex];
+        const best = cands.reduce((a, b) => { const ka = key(a), kb = key(b); return kb[0] < ka[0] || (kb[0] === ka[0] && kb[1] < ka[1]) ? b : a; });
+        byEx[best.ex].push(d);
+      } else extra.push(d);
+    }
+    return [byEx, extra];
+  }
+  const RECON_OK = ["相符", "實領 0"];
+  function reconcileDividends(transactions, dividends, cache, settings, todayIso) {
+    todayIso = todayIso || today();
+    const out = [];
+    for (const sym of [...new Set(transactions.map((t) => t.symbol))].sort()) {
+      const rows = ((cache[sym] || {}).rows || []).filter((r) => r.cash && r.pay && r.pay <= todayIso).slice().sort((a, b) => strCmp(a.ex, b.ex));
+      const evs = [];
+      for (const r of rows) { const sh = sharesBefore(transactions, dividends, sym, r.ex); if (sh > 0) evs.push([r, sh]); }
+      const [byEx, extra] = matchDividendRecords(dividends, sym, evs.map((e) => e[0]));
+      for (const [r, sh] of evs) {
+        const [gross, nhi, fee, net] = dividendPayout(sh, r.cash, settings);
+        const recs = byEx[r.ex] || [];
+        const got = pyRound(recs.reduce((a, d) => a + d.cash, 0), 2), diff = pyRound(got - net, 2);
+        const status = !recs.length ? (net <= 0 ? "實領 0" : "未記錄") : recs.length > 1 ? "重複記錄" : Math.abs(diff) < 1 ? "相符" : "金額不同";
+        out.push({ sym, ex: r.ex, pay: r.pay, cash: r.cash, shares: sh, gross, nhi, fee, expect: net, got, diff, status, n: recs.length,
+          period: `${r.year || ""} ${r.period || ""}`.trim() });
+      }
+      if (((cache[sym] || {}).rows || []).length) {
+        for (const d of extra) out.push({ sym, ex: "", pay: d.date, cash: 0, shares: 0, gross: 0, nhi: 0, fee: 0, expect: 0, got: d.cash, diff: d.cash, status: "對不到配息", n: 1, period: "" });
+      }
+    }
+    out.sort((a, b) => strCmp(b.pay, a.pay) || strCmp(b.sym, a.sym));
+    return out;
+  }
+  const DIV_TAX_CREDIT_RATE = 0.085, DIV_TAX_CREDIT_CAP = 80000, DIV_SEPARATE_RATE = 0.28;
+  function taxReport(transactions, dividends, cache, settings, year, todayIso) {
+    const ys = String(year);
+    const rec = reconcileDividends(transactions, dividends, cache, settings, todayIso).filter((e) => e.pay.startsWith(ys) && e.ex)
+      .sort((a, b) => strCmp(a.pay, b.pay) || strCmp(a.sym, b.sym));
+    const sum = (arr, f) => arr.reduce((a, x) => a + f(x), 0);
+    const gross = sum(rec, (e) => e.gross), nhi = sum(rec, (e) => e.nhi), fee = sum(rec, (e) => e.fee);
+    const txs = transactions.filter((t) => t.date.startsWith(ys));
+    const B = txs.filter((t) => t.type === "buy"), S = txs.filter((t) => t.type === "sell");
+    return { year: +year, rows: rec, gross, nhi, fee, net: gross - nhi - fee,
+      buy_fee: sum(B, (t) => t.fee), sell_fee: sum(S, (t) => t.fee), sell_tax: sum(S, (t) => t.tax),
+      sells: pyRound(sum(S, tradeAmount)), buys: pyRound(sum(B, tradeAmount)), n_buy: B.length, n_sell: S.length,
+      credit: Math.min(pyRound(gross * DIV_TAX_CREDIT_RATE), DIV_TAX_CREDIT_CAP), separate: pyRound(gross * DIV_SEPARATE_RATE) };
+  }
+  function taxCsvRows(rep, names) {
+    const y = rep.year;
+    const out = [[`${y} 年度 股票投資報稅資料（依發放日；股利依除息日前一天持股計算）`], [], ["一、股利所得明細"],
+      ["發放日", "除息日", "代號", "名稱", "期別", "可領股數", "每股股利", "股利總額", "二代健保補充保費", "匯費", "實領"]];
+    for (const e of rep.rows) out.push([e.pay, e.ex, e.sym, names[e.sym] || "", e.period, e.shares, String(+e.cash), e.gross, e.nhi, e.fee, e.expect]);
+    out.push(["合計", "", "", "", "", "", "", rep.gross, rep.nhi, rep.fee, rep.net], [],
+      ["二、股利計稅估算（每戶擇優；ETF 配息含利息所得等不同類別，以集保／投信寄發的扣繳憑單為準）"],
+      ["股利所得總額", rep.gross], ["合併計稅：可抵減稅額（8.5%，每戶上限 80,000）", rep.credit],
+      ["分開計稅：應納稅額（28%）", rep.separate], ["已扣二代健保補充保費", rep.nhi], [],
+      ["三、證券交易（證券交易所得目前停徵，僅供記帳）"],
+      ["買進筆數", rep.n_buy, "買進金額", rep.buys, "買進手續費", rep.buy_fee],
+      ["賣出筆數", rep.n_sell, "賣出金額", rep.sells, "賣出手續費", rep.sell_fee, "證交稅", rep.sell_tax]);
+    return out;
+  }
+  function exdivReminders(holdings, cache, ann, settings, todayIso, days) {
+    todayIso = todayIso || today();
+    days = days === undefined ? 3 : days;
+    const end = addDays(todayIso, days), out = [];
+    for (const sym of Object.keys(holdings).sort()) {
+      const h = holdings[sym], sh = h.shares || 0;
+      if (sh <= 0) continue;
+      const name = h.name || "", evs = {};
+      for (const r of (cache[sym] || {}).rows || []) if (r.cash) evs[r.ex] = Object.assign({}, r);
+      for (const a of ann || []) if (a.code === sym && (a.kind || "").includes("息") && !evs[a.date]) evs[a.date] = { ex: a.date, cash: a.cash || 0, pay: "" };
+      for (const ex of Object.keys(evs).sort()) {
+        const r = evs[ex];
+        const net = r.cash ? dividendPayout(sh, r.cash, settings)[3] : 0;
+        const amt = r.cash ? `，每股 ${+r.cash} 元，預估實領 ${money(net)} 元` : "，配息金額尚未公告";
+        if (todayIso < ex && ex <= end) {
+          const last = CALENDAR.prevTradingDay(ex), when = last === todayIso ? "今天" : shortDay(last);
+          out.push([`ex|${sym}|${ex}`, `📅 ${sym} ${name} 即將除息`, `${shortDay(ex)} 除息，最後買進日 ${when}${amt}（以目前 ${sh.toLocaleString("en-US")} 股估算）`]);
+        } else if (ex === todayIso) {
+          out.push([`exd|${sym}|${ex}`, `📅 ${sym} ${name} 今天除息`, `今天除息${amt}` + (r.pay ? `，${shortDay(r.pay)} 發放` : "")]);
+        }
+      }
+    }
+    return out;
+  }
+  function payReminders(transactions, dividends, cache, settings, todayIso) {
+    todayIso = todayIso || today();
+    const out = [];
+    for (const sym of [...new Set(transactions.map((t) => t.symbol))].sort()) {
+      for (const r of (cache[sym] || {}).rows || []) {
+        if (r.cash && r.pay === todayIso) {
+          const sh = sharesBefore(transactions, dividends, sym, r.ex);
+          if (sh > 0) {
+            const net = dividendPayout(sh, r.cash, settings)[3];
+            out.push([`pay|${sym}|${r.ex}`, `💰 ${sym} 股利今天入帳`, `預估實領 ${money(net)} 元（${sh.toLocaleString("en-US")} 股 × ${+r.cash}），請到「除息查詢 → 入帳對帳」核對`]);
+          }
+        }
+      }
+    }
+    return out;
+  }
+
+  // ---------- 元大庫存對帳（同電腦版 statement_text、parse_yuanta_statement、compare_statement） ----------
+  const STMT_ROW_RE = /(?<![\d.,\-])(\d{4}[0-9A-Z]{0,2})\s+(\S+(?:\s+\S+){0,3}?)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+)\s+([\d,]+(?:\.\d+)?)\s+([-+▲▼]?\s?[\d,]+(?:\.\d+)?)\s+([\d,]+)(?![\d.])/g;
+  const STMT_DATE_RE = /中華民國\s*(\d{2,3})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日/;
+  const STMT_TOTAL_RE = /台幣合計\s*[:：]?\s*([\d,]+)/;
+  function statementText(raw) {
+    let t = String(raw || "");
+    if (t.includes("<") && t.includes(">")) {
+      t = t.replace(/<(script|style)\b[\s\S]*?<\/\1>/gi, " ").replace(/<br\s*\/?>|<\/(td|th|tr|p|div)>/gi, " ").replace(/<[^>]+>/g, " ");
+      const ta = typeof document !== "undefined" ? document.createElement("textarea") : null;
+      if (ta) { ta.innerHTML = t; t = ta.value; }
+      else t = t.replace(/&nbsp;/g, " ").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(+n));
+    }
+    return t.replace(/　/g, " ").replace(/ /g, " ");
+  }
+  function parseYuantaStatement(text) {
+    const t = String(text).replace(/\s+/g, " ");
+    const m = STMT_DATE_RE.exec(t);
+    const pad = (x) => String(x).padStart(2, "0");
+    const day = m ? `${+m[1] + 1911}-${pad(+m[2])}-${pad(+m[3])}` : "";
+    const mt = STMT_TOTAL_RE.exec(t);
+    const num = (s) => parseFloat(s.replace(/[, ▲]/g, "").replace("▼", "-") || "0") || 0;
+    const rows = [], seen = new Set();
+    STMT_ROW_RE.lastIndex = 0;
+    for (const g of t.matchAll(STMT_ROW_RE)) {
+      const sym = g[1];
+      if (seen.has(sym)) continue;
+      const shares = trunc(num(g[3])), close = num(g[6]), mv = trunc(num(g[8]));
+      if (shares <= 0 && mv <= 0) continue;
+      seen.add(sym);
+      rows.push({ sym, name: g[2].replace(/\s+/g, ""), shares, margin: trunc(num(g[4])), short: trunc(num(g[5])), close, chg: num(g[7]), mv });
+    }
+    return { date: day, total: mt ? +mt[1].replace(/,/g, "") : null, rows };
+  }
+  function compareStatement(stmt, transactions, dividends, names) {
+    const day = stmt.date || today();
+    names = names || {};
+    const settledTx = transactions.filter((t) => CALENDAR.settlementDate(t.date) <= day);
+    const tradedTx = transactions.filter((t) => t.date <= day);
+    const divs = dividends.filter((d) => d.date <= day);
+    const hs = computePortfolio(settledTx, divs).holdings, ht = computePortfolio(tradedTx, divs).holdings;
+    const by = {}; for (const r of stmt.rows || []) by[r.sym] = r;
+    const syms = [...new Set(Object.keys(by).concat(Object.keys(hs).filter((s) => hs[s].shares > 0), Object.keys(ht).filter((s) => ht[s].shares > 0)))].sort();
+    const out = [];
+    for (const sym of syms) {
+      const r = by[sym], a = (hs[sym] || {}).shares || 0, b = (ht[sym] || {}).shares || 0, st = r ? r.shares : 0;
+      const status = !r ? "對帳單沒有" : (a === 0 && b === 0) ? "程式沒有" : st === a ? "相符" : st === b ? "相符（含未交割）" : "股數不同";
+      out.push({ sym, name: (r && r.name) || names[sym] || ((hs[sym] || ht[sym] || {}).name) || "", stmt: st, settled: a, traded: b, diff: st - a, status,
+        close: r ? r.close : null, mv: r ? r.mv : null, app_mv: r && r.close ? trunc(a * r.close + 0.5) : null });
+    }
+    out.sort((x, y) => (x.status.startsWith("相符") - y.status.startsWith("相符")) || (x.sym < y.sym ? -1 : x.sym > y.sym ? 1 : 0));
+    return out;
+  }
+
   // ---------- AI 持股健檢（同電腦版 health_check） ----------
   const HEALTH_LEVELS = { danger: ["警示", "#ff8a3d"], warn: ["注意", "#f5a524"], chance: ["機會", "#36cfc9"], good: ["良好", "#86b2ff"], info: ["資訊", "#8b98aa"] };
   const pf = (x, d) => (x >= 0 ? "+" : "") + fixed(x, d);
@@ -452,6 +618,79 @@
     ok.forEach((r) => r.signals.forEach((s) => { if (s[0] === "chance") chances.push([r, s]); }));
     for (const [r, s] of chances.slice(0, 2)) parts.push(`${r.symbol}：${s[2]}`);
     return parts[0] + (parts.length > 1 ? "。" + parts.slice(1).join("；") : "");
+  }
+
+  // ---------- 股利報表、資產走勢（同電腦版 dividend_report / asset_series / series_stats） ----------
+  const SERIES_COLORS = ["#3d7eff", "#f5a524", "#36cfc9", "#b37feb", "#ff7a45", "#73d13d", "#f759ab", "#40a9ff", "#ffc53d", "#9254de", "#5cdbd3", "#ff9c6e"];
+  function dividendReport(dividends, year, todayIso) {
+    todayIso = todayIso || today();
+    const yr = String(year), months = [...Array(12)].map((_, i) => ({ m: i + 1, total: 0, n: 0, prev: 0, by: {} }));
+    const years = {}, bySym = {}, md = todayIso.slice(5), y1 = addDays(todayIso, -365);
+    let prevYtd = 0, ytd = 0, ttm = 0;
+    for (const d of dividends) {
+      const cash = trunc(+d.cash || 0);
+      if (!cash) continue;
+      const dy = d.date.slice(0, 4), sym = d.symbol;
+      const y = years[dy] || (years[dy] = { y: +dy, total: 0, n: 0, by: {} });
+      y.total += cash; y.n += 1; y.by[sym] = (y.by[sym] || 0) + cash;
+      const mi = +d.date.slice(5, 7) - 1;
+      if (dy === yr) {
+        const mo = months[mi];
+        mo.total += cash; mo.n += 1; mo.by[sym] = (mo.by[sym] || 0) + cash;
+        const s = bySym[sym] || (bySym[sym] = [0, 0]); s[0] += 1; s[1] += cash;
+        if (d.date.slice(5) <= md) ytd += cash;
+      } else if (dy === String(+yr - 1)) {
+        months[mi].prev += cash;
+        if (d.date.slice(5) <= md) prevYtd += cash;
+      }
+      if (y1 < d.date && d.date <= todayIso) ttm += cash;
+    }
+    const yl = Object.keys(years).sort().map((k) => years[k]);
+    return { months, years: yl, year_total: months.reduce((a, m) => a + m.total, 0), ytd, prev_ytd: prevYtd,
+      n: months.reduce((a, m) => a + m.n, 0), by_sym: bySym, ttm, prev_total: months.reduce((a, m) => a + m.prev, 0) };
+  }
+  function assetSeries(transactions, dividends, closes, live, todayIso) {
+    todayIso = todayIso || today();
+    if (!transactions.length) return [];
+    const first = transactions.reduce((a, t) => (t.date < a ? t.date : a), transactions[0].date);
+    const daySet = new Set();
+    Object.values(closes).forEach((c) => Object.keys(c).forEach((d) => { if (first <= d && d <= todayIso) daySet.add(d); }));
+    const days = [...daySet].sort();
+    if (live && (!days.length || days[days.length - 1] < todayIso) && CALENDAR.isTradingDay(todayIso)) days.push(todayIso);
+    if (!days.length) return [];
+    const ev = [...new Set(transactions.map((t) => t.date).concat(dividends.filter((d) => d.date >= first).map((d) => d.date)))].sort();
+    const last = {}, lastc = {}, out = [];
+    transactions.slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)).forEach((t) => { if (!(t.symbol in last)) last[t.symbol] = t.price; });
+    let k = 0, snap = null;
+    for (const day of days) {
+      while (k < ev.length && ev[k] <= day) { k++; snap = null; }
+      if (snap === null) {
+        const cut = k ? ev[k - 1] : "";
+        const h = computePortfolio(transactions.filter((t) => t.date <= cut), dividends.filter((d) => d.date <= cut)).holdings;
+        snap = [h, Object.values(h).reduce((a, x) => a + x.realized, 0), Object.values(h).reduce((a, x) => a + x.div_cash, 0)];
+      }
+      const [h, realized, divc] = snap;
+      for (const sym of Object.keys(closes)) { const v = closes[sym][day]; if (v) lastc[sym] = v; }
+      let mv = 0, cost = 0;
+      for (const [sym, x] of Object.entries(h)) {
+        if (x.shares <= 0) continue;
+        const p = (live && day === todayIso ? live[sym] : null) || lastc[sym] || last[sym] || 0;
+        mv += x.shares * p; cost += x.cost;
+      }
+      out.push([day, pyRound(mv, 2), pyRound(cost, 2), pyRound(mv - cost + realized + divc, 2)]);
+    }
+    return out;
+  }
+  function seriesStats(series) {
+    if (!series.length) return {};
+    let peak = null, peakDay = "", dd = 0, ddDay = "", hi = null;
+    for (const [d, , , pnl] of series) {
+      if (hi === null || pnl > hi[1]) hi = [d, pnl];
+      if (peak === null || pnl > peak) { peak = pnl; peakDay = d; }
+      if (peak - pnl > dd) { dd = peak - pnl; ddDay = d; }
+    }
+    const [, mv, cost, pnl] = series[series.length - 1];
+    return { mv, cost, pnl, chg: pnl - series[0][3], peak: hi[1], peak_day: hi[0], dd, dd_day: ddDay, first: series[0][0] };
   }
 
   // ---------- 配息分類 ----------
@@ -807,9 +1046,12 @@
     pyRound, fixed, money, signed, f2, fnum, fnumSigned, twNow, now, today, hm, dayNum, isoOf, addDays, weekday, daysBetween, monthDays, shortDay, tsToTw,
     isEtf, isBondEtf, sellTaxRate, calcFee, tradeAmount, calcTax, tickSize, sellNowEstimate, breakevenSellPrice, trialSell, priceForReturn,
     computePortfolio, sharesBefore, fifoLots, heldPeriodDividends, dividendPayout, autoDividendRecords,
+    matchDividendRecords, reconcileDividends, RECON_OK, taxReport, taxCsvRows, exdivReminders, payReminders,
+    statementText, parseYuantaStatement, compareStatement,
     classifyDividends, freqText, monthsText, divLabel,
     parseHolidays, TradingCalendar, CALENDAR, lastClosedTradingDay, recentMissingDays,
     priceLimits, limitState, tickRound, computeTradeLevels,
+    SERIES_COLORS, dividendReport, assetSeries, seriesStats,
     HEALTH_LEVELS, adjustForDividends, dividendQuality, healthCheck, healthSummary,
     ORDER_SESSIONS, ORDER_STATUS, AP_NAMES, TIF_NAMES, reserveTarget, resolveSession, buildOrders, orderCost, maskAccount,
     holdingValues, HOT_RANKS, ETF_TYPES, etfType, sortBoard,

@@ -36,7 +36,9 @@
       this.divFee = new U.NumBox({ min: 0, max: 100, suffix: " 元／次", value: s.div_fee === undefined ? 10 : s.div_fee, width: "160px" });
       this.divNhi = U.check("扣二代健保補充保費（單次股利達 20,000 元扣 2.11%）", s.div_nhi !== false);
       this.divAuto = U.check("目前持有的股票發放股利後，自動記到股利紀錄", s.div_auto_record !== false);
-      const g3 = group("現金股利計算", form([["股利匯費", this.divFee.input], [null, this.divNhi], [null, this.divAuto],
+      this.exdivCb = U.check("持股除息前跳通知（含最後買進日），除息當天、股利入帳當天也通知", s.exdiv_notify !== false);
+      this.exdivDays = new U.NumBox({ min: 1, max: 14, suffix: " 天前開始提醒", value: s.exdiv_notify_days || 3, width: "180px" });
+      const g3 = group("現金股利計算", form([["股利匯費", this.divFee.input], [null, this.divNhi], [null, this.divAuto], [null, this.exdivCb], ["除息提醒", this.exdivDays.input],
         [null, U.hint("匯費依銀行而定（同一家銀行常為 0 元，跨行多為 10 元）。可領股數以「除息日前一天」的持股計算。")]]));
 
       this.orderInfo = el("div", { cls: "rich" });
@@ -66,6 +68,7 @@
       this.auto.input.checked = !!s.auto_refresh; this.sec.set(s.refresh_sec, false); this.hours.input.checked = !!s.only_trading_hours;
       this.deduct.input.checked = !!s.unreal_deduct_cost; this.estFee.value = s.est_fee_mode || "broker"; this.notifyCb.input.checked = s.notify_popup !== false; this.healthCb.input.checked = s.health_notify !== false;
       this.divFee.set(s.div_fee === undefined ? 10 : s.div_fee, false); this.divNhi.input.checked = s.div_nhi !== false; this.divAuto.input.checked = s.div_auto_record !== false;
+      this.exdivCb.input.checked = s.exdiv_notify !== false; this.exdivDays.set(s.exdiv_notify_days || 3, false);
       const d = (this.App.order && this.App.order.desktop) || {};
       this.orderInfo.innerHTML = `單筆委託上限：<b>${money(s.order_max_amount || 100000)} 元</b>（電腦版設定）<br>` +
         (d.online ? `電腦版在線：${U.esc(d.device || "")}　API 下單 ${d.enabled ? "<b style='color:var(--LOSS)'>已啟用</b>" : "未啟用"}　代送網頁委託 ${d.relay ? "<b style='color:var(--LOSS)'>已開啟</b>" : "未開啟"}`
@@ -91,6 +94,7 @@
       Object.assign(s, { fee_discount: this.disc.value(), min_fee: this.minfee.value(), min_fee_odd: this.minodd.value(),
         auto_refresh: this.auto.input.checked, refresh_sec: this.sec.value(), only_trading_hours: this.hours.input.checked,
         unreal_deduct_cost: this.deduct.input.checked, div_fee: this.divFee.value(), div_nhi: this.divNhi.input.checked, div_auto_record: this.divAuto.input.checked,
+        exdiv_notify: this.exdivCb.input.checked, exdiv_notify_days: this.exdivDays.value(),
         est_fee_mode: this.estFee.value, notify_popup: this.notifyCb.input.checked, health_notify: this.healthCb.input.checked });
       App.store.save(); App.applyTimer(); App.refreshAll();
       if (App.calc && App.calc.recalc) App.calc.recalc();
