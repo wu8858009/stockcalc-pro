@@ -141,6 +141,7 @@
     market(sym) { return (this.App.stockList[sym] || {}).market; }
     symbols() { return [...new Set(this.App.store.transactions.map((t) => t.symbol))].sort(); }
     async refresh(force) {
+      this.App.autoRecordDividends();
       this.fillCurrent();
       const todo = this.symbols().filter((x) => force || this.stale(x));
       if (!todo.length || this.busy) return;
@@ -153,7 +154,7 @@
       this.busy = false; this.bRef.disabled = false;
       const n = C.now(), stamp = n.date + "T" + n.time;
       Object.keys(got).forEach((s) => { this.cache[s] = { fetched: stamp, t: Date.now(), rows: got[s] }; });
-      if (Object.keys(got).length) { this.save(); this.App.clearHeldDiv(); this.App.fillHoldings(); }
+      if (Object.keys(got).length) { this.save(); this.App.clearHeldDiv(); this.App.fillHoldings(); this.App.autoRecordDividends(); }
       this.fillCurrent();
       if (errs.length) U.status(`部分股利資料查詢失敗：${errs.slice(0, 3).join("；")}`, 8000);
     }

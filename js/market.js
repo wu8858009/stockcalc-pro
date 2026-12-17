@@ -301,6 +301,17 @@
     if (!y || !m || !d || m > 12 || d > 31) throw new Error("bad date");
     return y + "-" + String(m).padStart(2, "0") + "-" + String(d).padStart(2, "0");
   }
+  // 證交所 ETF 即時預估淨值：{代號: {price, nav, prem, time}}（prem＝折溢價 %，正＝溢價）
+  M.fetchEtfNav = async function () {
+    const data = await getJson("https://mis.twse.com.tw/stock/data/all_etf.txt", 60), out = {};
+    for (const blk of data.a1 || []) for (const x of blk.msgArray || []) {
+      const [price, nav, prem] = ["e", "f", "g"].map((k) => parseFloat(String(x[k] === undefined ? "" : x[k]).replace(/,/g, "")));
+      if (!(price > 0 && nav > 0) || !isFinite(prem)) continue;
+      const d = String(x.i || "");
+      out[String(x.a || "").trim()] = { price, nav, prem, time: `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)} ${x.j || ""}` };
+    }
+    return out;
+  };
   M.fetchExdivAnnouncements = async function () {
     const res = await many([{ url: "https://openapi.twse.com.tw/v1/exchangeReport/TWT48U_ALL", ttl: 1800 },
       { url: "https://www.tpex.org.tw/openapi/v1/tpex_exright_prepost", ttl: 1800 }]);

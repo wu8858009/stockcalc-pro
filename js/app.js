@@ -17,13 +17,14 @@
     grid: '<rect x="3" y="3" width="8" height="8" rx="1.5"/><rect x="13" y="3" width="8" height="8" rx="1.5"/><rect x="3" y="13" width="8" height="8" rx="1.5"/><rect x="13" y="13" width="8" height="8" rx="1.5"/>',
     search: '<circle cx="9.5" cy="9.5" r="6.5"/><path d="M14 14l7 7"/>', dot: '<circle cx="12" cy="12" r="2.5"/>',
     spark: '<path d="M12 2l2 8 8 2-8 2-2 8-2-8-8-2 8-2z"/>',
+    pulse: '<rect x="3" y="4" width="18" height="16" rx="3"/><path d="M5 12.5h4l1.5-4 2.5 8 1.5-5.5 1 1.5H19"/>',
     calc: '<rect x="5" y="2.5" width="14" height="19" rx="2"/><rect x="8" y="5.5" width="8" height="4"/><path d="M9 13h.01M15 13h.01M9 17.5h.01M15 17.5h.01"/>',
     bolt: '<path d="M13 2L5 13h6l-1 9 9-12h-6z"/>',
     gear: '<circle cx="12" cy="12" r="3.5"/><circle cx="12" cy="12" r="6.5"/><path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M5.3 18.7l2.1-2.1M16.6 7.4l2.1-2.1"/>',
     help: '<circle cx="12" cy="12" r="9"/><path d="M9.3 9.5c0-3 5.7-3 5.5.1-.2 2.2-2.8 2.2-2.8 4.6M12 17.3h.01"/>',
   };
   const NAV_ICONS = { 目前持股: "pie", 自選觀察: "star", 熱門股票: "fire", 走勢圖: "chart", 交易紀錄: "list", 交割款: "calendar", 已實現損益: "check",
-    股利紀錄: "coin", 配息分類: "grid", 除息查詢: "search", 漲跌預測: "spark", 買賣試算: "calc", 連線下單: "bolt", 設定: "gear", 使用說明: "help" };
+    股利紀錄: "coin", 配息分類: "grid", 除息查詢: "search", 漲跌預測: "spark", "AI 健檢": "pulse", 買賣試算: "calc", 連線下單: "bolt", 設定: "gear", 使用說明: "help" };
 
   // ================= App =================
   const App = window.App = Object.assign(window.App || {}, {      // 各頁面的類別先掛在 window.App 上
@@ -453,7 +454,22 @@
     const r = DivPage.table.current(); if (!r) return;
     const rec = App.store.dividends.find((d) => d.id === r.id); if (!rec) return;
     if (!await U.ask(`確定刪除 ${rec.date} ${rec.symbol} 的股利紀錄？`)) return;
-    App.store.dividends = App.store.dividends.filter((d) => d !== rec); App.afterChange();
+    App.store.dividends = App.store.dividends.filter((d) => d !== rec);
+    if (String(rec.id || "").startsWith("auto-")) {          // 自動記錄的刪掉後不再自動加回
+      const skip = (App.store.settings.div_auto_skip || []).slice();
+      if (!skip.includes(rec.id)) App.store.settings.div_auto_skip = skip.concat([rec.id]);
+    }
+    App.afterChange();
+  };
+  App.autoRecordDividends = function () {           // 目前持股已發放的股利自動記到股利紀錄（設定可關）
+    const st = App.store;
+    if (st.settings.div_auto_record === false || !App.exdiv || !App.holdings) return;
+    const held = Object.keys(App.holdings).filter((s) => App.holdings[s].shares > 0);
+    const names = {}; held.forEach((s) => { names[s] = App.stockName(s); });
+    const add = C.autoDividendRecords(st.transactions, st.dividends, App.exdiv.cache, st.settings, held, names);
+    if (!add.length) return;
+    st.dividends.push(...add); App.afterChange();
+    U.status(`已自動記錄 ${add.length} 筆股利，共 ${money(add.reduce((a, d) => a + d.cash, 0))} 元（股利紀錄可修改或刪除）`, 10000);
   };
 
   // ================= 新增交易／股利視窗 =================
@@ -878,6 +894,7 @@
     App.divclass = new App.DividendClassPage(); App.addPage("配息分類", App.divclass);
     App.exdiv = new App.ExDividendPage(); App.addPage("除息查詢", App.exdiv);
     ["本期可領", "除權息預告", "個股股利查詢"].forEach((t, i) => App.addPage(t, App.exdiv, { index: i }));
+    App.health = new App.HealthPage(); App.addPage("AI 健檢", App.health);
     App.predict = new App.PredictPage(); App.addPage("漲跌預測", App.predict);
     App.calc = new App.CalcPage(); App.addPage("買賣試算", App.calc);
     App.order = new App.OrderPage(); App.addPage("連線下單", App.order);

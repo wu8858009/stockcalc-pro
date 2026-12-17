@@ -10,6 +10,7 @@
     fee_discount: 10.0, min_fee: 20, min_fee_odd: 20, auto_refresh: true, refresh_sec: 30, only_trading_hours: true,
     unreal_deduct_cost: true, notify_popup: true, order_enabled: false, order_max_amount: 100000, order_auto_import: true,
     est_fee_mode: "broker", show_closed: false, pl_with_div: true, div_fee: 10, div_nhi: true,
+    div_auto_record: true, div_auto_skip: [], health_notify: true,
   };
 
   // ---------- Python 相容的數字處理 ----------
@@ -256,6 +257,201 @@
     const nhi = (settings.div_nhi !== false) && gross >= NHI_THRESHOLD ? pyRound(gross * NHI_RATE) : 0;
     const fee = Math.min(trunc(settings.div_fee === undefined ? 10 : settings.div_fee), gross - nhi);
     return [gross, nhi, fee, gross - nhi - fee];
+  }
+
+  // 目前持有的股票已發放、但股利紀錄裡還沒有的現金股利 → 要新增的紀錄（同電腦版 auto_dividend_records）
+  function autoDividendRecords(transactions, dividends, cache, settings, held, names, todayIso) {
+    todayIso = todayIso || today();
+    const skip = new Set(settings.div_auto_skip || []), have = new Set(dividends.map((d) => String(d.id))), out = [];
+    const days = (a, b) => Math.abs(dayNum(a) - dayNum(b));
+    for (const sym of held.slice().sort()) {
+      const rows = ((cache[sym] || {}).rows || []).filter((r) => r.cash && r.pay && r.pay <= todayIso);
+      if (!rows.length) continue;
+      const claimed = new Set();
+      for (const d of dividends) {
+        if (d.symbol !== sym || !d.cash || String(d.id || "").startsWith("auto-")) continue;
+        const cands = rows.filter((r) => !claimed.has(r.ex) && r.ex <= d.date && d.date <= addDays(r.pay, 20));
+        if (cands.length) claimed.add(cands.reduce((a, b) => (days(d.date, b.pay) < days(d.date, a.pay) ? b : a)).ex);
+      }
+      for (const r of rows.slice().sort((a, b) => (a.ex < b.ex ? -1 : a.ex > b.ex ? 1 : 0))) {
+        const rid = `auto-${sym}-${r.ex}`;
+        if (have.has(rid) || skip.has(rid) || claimed.has(r.ex)) continue;
+        const sh = sharesBefore(transactions, dividends, sym, r.ex);
+        if (sh <= 0) continue;
+        const net = dividendPayout(sh, r.cash, settings)[3];
+        if (net <= 0) continue;
+        const note = `${r.period || ""} 每股 ${+r.cash} × ${sh.toLocaleString("en-US")} 股，除息 ${r.ex}（自動記錄）`.trim();
+        out.push({ id: rid, date: r.pay, symbol: sym, name: names[sym] || "", cash: net, stock_shares: 0, note });
+        have.add(rid);
+      }
+    }
+    return out;
+  }
+
+  // ---------- AI 持股健檢（同電腦版 health_check） ----------
+  const HEALTH_LEVELS = { danger: ["警示", "#ff8a3d"], warn: ["注意", "#f5a524"], chance: ["機會", "#36cfc9"], good: ["良好", "#86b2ff"], info: ["資訊", "#8b98aa"] };
+  const pf = (x, d) => (x >= 0 ? "+" : "") + fixed(x, d);
+  const gnum = (x) => String(Number(Number(x).toPrecision(6)));
+  const rowDay = (r) => String(r[0]).slice(0, 10);
+  function adjustForDividends(rows, divRows) {
+    if (!rows || !rows.length || !divRows || !divRows.length) return (rows || []).slice();
+    const days = rows.map(rowDay), f = rows.map(() => 1);
+    for (const d of divRows) {
+      if (!d.cash) continue;
+      const i = days.findIndex((x) => x >= d.ex);
+      if (i <= 0 || !rows[i - 1][4]) continue;
+      const k = 1 - d.cash / rows[i - 1][4];
+      if (k > 0.5 && k < 1) for (let j = 0; j < i; j++) f[j] *= k;
+    }
+    return rows.map((r, i) => [r[0], r[1] * f[i], r[2] * f[i], r[3] * f[i], r[4] * f[i], r[5]]);
+  }
+  function dividendQuality(divRows, price, yearAgo, todayIso, adjYearAgo) {
+    todayIso = todayIso || today();
+    const paid = (divRows || []).filter((r) => r.cash && r.ex <= todayIso).sort((a, b) => (a.ex < b.ex ? 1 : a.ex > b.ex ? -1 : 0));
+    const sig = [], m = {};
+    if (!paid.length) return [m, sig];
+    const y1 = addDays(todayIso, -365);
+    const ttm = paid.filter((r) => r.ex > y1).reduce((a, r) => a + r.cash, 0);
+    m.ttm = ttm;
+    if (price) m.yield = ttm / price * 100;
+    const recent = paid.slice(0, 12);
+    let a = null, b = null;
+    if (recent.length >= 6) { a = recent.slice(0, 3); b = recent.slice(3, 6); } else if (recent.length >= 2) { a = recent.slice(0, 1); b = recent.slice(1, 2); }
+    if (a && b) {
+      const av = a.reduce((s, r) => s + r.cash, 0) / a.length, bv = b.reduce((s, r) => s + r.cash, 0) / b.length;
+      if (bv > 0) {
+        m.trend = (av / bv - 1) * 100;
+        if (m.trend <= -10) sig.push(["warn", "配息", `配息變少：最近 ${a.length} 次平均每股 ${gnum(Math.round(av * 1000) / 1000)} 元，比之前 ${b.length} 次少 ${fixed(Math.abs(m.trend), 0)}%`]);
+        else if (m.trend >= 10) sig.push(["good", "配息", `配息變多：最近 ${a.length} 次平均每股 ${gnum(Math.round(av * 1000) / 1000)} 元，比之前多 ${fixed(m.trend, 0)}%`]);
+      }
+    }
+    const six = paid.slice(0, 6);
+    if (six.length >= 4) {
+      const vals = six.map((r) => r.cash), mean = vals.reduce((s, v) => s + v, 0) / vals.length;
+      const cv = mean ? Math.sqrt(vals.reduce((s, v) => s + (v - mean) ** 2, 0) / vals.length) / mean : 0;
+      m.cv = cv;
+      if (cv > 0.35) sig.push(["warn", "配息", `配息金額不穩定：近 ${six.length} 次每股 ${gnum(Math.min(...vals))}～${gnum(Math.max(...vals))} 元，起伏大`]);
+      else if (cv < 0.1) sig.push(["good", "配息", `配息穩定：近 ${six.length} 次每股 ${gnum(Math.min(...vals))}～${gnum(Math.max(...vals))} 元`]);
+    }
+    const old = six.filter((r) => r.ex <= addDays(todayIso, -30));
+    if (old.length) {
+      const filled = old.filter((r) => r.recovery !== null && r.recovery !== undefined);
+      m.fill = [filled.length, old.length];
+      if (filled.length) m.fill_days = filled.reduce((s, r) => s + r.recovery, 0) / filled.length;
+      if (filled.length < old.length / 2) sig.push(["warn", "配息", `填息不佳：近 ${old.length} 次除息只有 ${filled.length} 次填息（配息等於拿回自己的錢）`]);
+      else if (filled.length === old.length) sig.push(["good", "配息", `每次都填息：近 ${old.length} 次全部填息，平均 ${fixed((m.fill_days || 0), 0)} 天`]);
+    }
+    if (price && yearAgo) {
+      const chg = (price / yearAgo - 1) * 100;
+      m.chg1y = chg;
+      m.ret1y = adjYearAgo ? (price / adjYearAgo - 1) * 100 : chg + (m.yield || 0);
+      if (m.yield && m.ret1y < 0) sig.push(["danger", "配息", `含息報酬為負：近一年股價 ${pf(chg, 1)}%，把配息加回來仍是 ${pf(m.ret1y, 1)}%（領到的配息被股價下跌吃掉，等於在吃老本）`]);
+      else if (m.yield && m.ret1y > 0) sig.push(["good", "配息", `近一年含息報酬 ${pf(m.ret1y, 1)}%（股價 ${pf(chg, 1)}%，配息再投入計算）`]);
+    }
+    if ((m.yield || 0) >= 10) sig.push(["warn", "配息", `殖利率 ${fixed(m.yield, 1)}% 偏高，通常難以長期維持，注意之後配息是否下修`]);
+    return [m, sig];
+  }
+  function healthCheck(sym, h, hv, rowsIn, divRows, nav, prob, be, ttm, todayIso) {
+    todayIso = todayIso || today();
+    const sig = [];
+    const price = hv.price || (rowsIn && rowsIn.length ? rowsIn[rowsIn.length - 1][4] : null);
+    const out = { symbol: sym, price, signals: sig, stop: null, take: null, add: null, add_avg: null, add_n: 0, div: {}, anomalies: [], date: todayIso };
+    if (!price) { out.score = null; out.grade = "無報價"; return out; }
+    const raw = (rowsIn || []).slice();
+    if (raw.length) { const l = raw[raw.length - 1]; raw[raw.length - 1] = [l[0], l[1], Math.max(l[2], price), Math.min(l[3], price), price, l[5]]; }
+    const rows = adjustForDividends(raw, divRows);
+    const lv = rows.length >= 40 ? computeTradeLevels(rows, sym, ttm) : null;
+    const shares = h.shares, cost = hv.base_cost !== undefined ? hv.base_cost : h.cost;
+    if (lv) {
+      const ma20 = lv.ma20, ma60 = lv.ma60, rsi = lv.rsi === undefined ? 50 : lv.rsi;
+      if (ma20 && ma60) {
+        if (price < ma60 && ma20 < ma60) sig.push(["danger", "趨勢", `空頭排列：現價 ${f2(price)} 在季線 ${f2(ma60)} 之下，月線也在季線下`]);
+        else if (price < ma20) sig.push(["warn", "趨勢", `跌破月線 ${f2(ma20)}，短線轉弱`]);
+        else if (price > ma20 && ma20 > ma60) sig.push(["good", "趨勢", `多頭排列：現價在月線 ${f2(ma20)}、季線 ${f2(ma60)} 之上`]);
+      }
+      if (rsi >= 75) sig.push(["warn", "趨勢", `RSI ${fixed(rsi, 0)} 過熱，短線容易回檔`]);
+      else if (rsi <= 25) sig.push(["chance", "趨勢", `RSI ${fixed(rsi, 0)} 超賣，跌深可能反彈`]);
+      const pos = lv.pos === undefined ? 50 : lv.pos;
+      if (pos >= 92) sig.push(["info", "趨勢", `在近一年高點附近（位置 ${fixed(pos, 0)}%）`]);
+      else if (pos <= 8) sig.push(["info", "趨勢", `在近一年低點附近（位置 ${fixed(pos, 0)}%）`]);
+    }
+    const pct = cost ? (hv.exact_unreal || 0) / cost * 100 : 0;
+    if (be && price >= be) sig.push(["good", "損益", `已過賣出不虧價 ${f2(be)}，現在全部賣出實賺 ${signed(hv.sell_profit || 0)} 元`]);
+    if (pct <= -20) sig.push(["danger", "損益", `帳面虧損 ${fixed(pct, 1)}%，請重新評估是否續抱`]);
+    else if (pct <= -10) sig.push(["warn", "損益", `帳面虧損 ${fixed(pct, 1)}%`]);
+    if (lv) {
+      const stop = lv.stop;
+      let take = lv.sell && lv.sell.length ? lv.sell[0][0] : null;
+      if (take && be && take < be) take = be;
+      const add = lv.buy && lv.buy.length ? lv.buy[0][0] : null;
+      Object.assign(out, { stop, take, add, take_why: lv.sell && lv.sell.length ? lv.sell[0][1] : "", add_why: lv.buy && lv.buy.length ? lv.buy[0][1] : "" });
+      if (stop && price <= stop) sig.push(["danger", "停損", `跌破停損價 ${f2(stop)}（最低參考買點再減 1 倍 ATR），請考慮停損或減碼`]);
+      else if (stop && price <= stop * 1.03) sig.push(["warn", "停損", `接近停損價 ${f2(stop)}（只差 ${fixed(((price / stop - 1) * 100), 1)}%）`]);
+      if (take && price >= take * 0.99) sig.push(["chance", "停利", `到達停利價 ${f2(take)}（${out.take_why}），可考慮分批獲利了結`]);
+      if (add && shares) {
+        const n = shares < 1000 ? shares : 1000;
+        const fee = Math.max(Math.trunc(n * add * FEE_RATE * 0.6), 1);
+        out.add_n = n; out.add_avg = (cost + n * add + fee) / (shares + n);
+        const near = price <= add * 1.01;
+        if (near || ((lv.rsi === undefined ? 50 : lv.rsi) <= 30 && !(stop && price <= stop)))
+          sig.push(["chance", "加碼", `接近加碼價 ${f2(add)}（${out.add_why}）：加碼 ${money(n)} 股後均價約 ${f2(out.add_avg)}`]);
+      }
+    }
+    const yearAgo = raw.length > 200 ? raw[0][4] : null;
+    const [m, dsig] = dividendQuality(divRows, price, yearAgo, todayIso, yearAgo ? rows[0][4] : null);
+    out.div = m; sig.push(...dsig);
+    if (rows.length >= 22) {
+      const last = rows[rows.length - 1], prev = rows[rows.length - 2], day = rowDay(last);
+      const when = day === todayIso ? "今天" : shortDay(day);
+      const vols = rows.slice(-21, -1).map((r) => r[5]).filter((v) => v);
+      const exd = (divRows || []).find((d) => d.ex === day && d.cash);
+      if (exd) out.anomalies.push(["info", "除息", `${when}除息（每股 ${gnum(exd.cash)} 元），股價少掉配息屬正常，已還原計算`]);
+      if (vols.length && last[5]) {
+        const ratio = last[5] / (vols.reduce((s, v) => s + v, 0) / vols.length);
+        if (ratio >= 2.5) out.anomalies.push(["warn", "爆量", `${when}成交量是 20 日平均的 ${fixed(ratio, 1)} 倍`]);
+      }
+      if (prev[4]) {
+        const gap = (last[1] / prev[4] - 1) * 100;
+        const chg = day === todayIso ? (price / prev[4] - 1) * 100 : (last[4] / prev[4] - 1) * 100;
+        const atrPct = lv && lv.atr ? lv.atr / prev[4] * 100 : 2;
+        if (gap <= -3) out.anomalies.push(["danger", "跳空", `${when}跳空下跌 ${fixed(gap, 1)}%`]);
+        if (chg <= -Math.max(3, 2 * atrPct)) out.anomalies.push(["danger", "大跌", `${when}下跌 ${fixed(chg, 1)}%，超過平常波動的 2 倍`]);
+        else if (chg >= Math.max(3, 2 * atrPct)) out.anomalies.push(["info", "大漲", `${when}上漲 ${pf(chg, 1)}%，超過平常波動的 2 倍`]);
+      }
+    }
+    if (nav && nav.nav) {
+      const p = nav.prem;
+      if (p >= 1) out.anomalies.push(["warn", "溢價", `溢價 ${fixed(p, 2)}%：市價 ${gnum(nav.price)} 高於淨值 ${gnum(nav.nav)}，現在買會買貴`]);
+      else if (p <= -1) out.anomalies.push(["chance", "折價", `折價 ${fixed(Math.abs(p), 2)}%：市價 ${gnum(nav.price)} 低於淨值 ${gnum(nav.nav)}`]);
+      out.div.prem = p;
+    }
+    sig.push(...out.anomalies.map(([lvl, , txt]) => [lvl, "異常", txt]));
+    if (prob !== null && prob !== undefined) {
+      if (prob >= 0.6) sig.push(["info", "預測", `模型估下一交易日上漲機率 ${fixed((prob * 100), 0)}%（僅供參考）`]);
+      else if (prob <= 0.4) sig.push(["info", "預測", `模型估下一交易日上漲機率只有 ${fixed((prob * 100), 0)}%（僅供參考）`]);
+    }
+    const w = { danger: -18, warn: -8, chance: 2, good: 5, info: 0 };
+    const score = Math.max(0, Math.min(100, 70 + sig.reduce((s, x) => s + w[x[0]], 0)));
+    out.score = score;
+    out.grade = score >= 75 ? "良好" : score >= 50 ? "普通" : "需注意";
+    const order = ["danger", "warn", "chance", "good", "info"];
+    const idx = sig.map((x, i) => [x, i]).sort((a, b) => order.indexOf(a[0][0]) - order.indexOf(b[0][0]) || a[1] - b[1]).map((x) => x[0]);
+    sig.length = 0; sig.push(...idx);
+    return out;
+  }
+  function healthSummary(results, names) {
+    const ok = results.filter((r) => r.score !== null && r.score !== undefined);
+    if (!ok.length) return "還沒有健檢結果";
+    const bad = ok.filter((r) => r.grade === "需注意");
+    const parts = [`${ok.length} 檔持股：良好 ${ok.filter((r) => r.grade === "良好").length}、普通 ${ok.filter((r) => r.grade === "普通").length}、需注意 ${bad.length}`];
+    for (const r of ok.slice().sort((a, b) => a.score - b.score).slice(0, 3)) {
+      const top = r.signals.find((s) => s[0] === "danger" || s[0] === "warn");
+      if (top) parts.push(`${r.symbol} ${names[r.symbol] || ""}：${top[2]}`);
+    }
+    const chances = [];
+    ok.forEach((r) => r.signals.forEach((s) => { if (s[0] === "chance") chances.push([r, s]); }));
+    for (const [r, s] of chances.slice(0, 2)) parts.push(`${r.symbol}：${s[2]}`);
+    return parts[0] + (parts.length > 1 ? "。" + parts.slice(1).join("；") : "");
   }
 
   // ---------- 配息分類 ----------
@@ -610,10 +806,11 @@
     FEE_RATE, NHI_RATE, NHI_THRESHOLD, WEEKDAYS, FREQ_ORDER, DEFAULT_SETTINGS, NOW,
     pyRound, fixed, money, signed, f2, fnum, fnumSigned, twNow, now, today, hm, dayNum, isoOf, addDays, weekday, daysBetween, monthDays, shortDay, tsToTw,
     isEtf, isBondEtf, sellTaxRate, calcFee, tradeAmount, calcTax, tickSize, sellNowEstimate, breakevenSellPrice, trialSell, priceForReturn,
-    computePortfolio, sharesBefore, fifoLots, heldPeriodDividends, dividendPayout,
+    computePortfolio, sharesBefore, fifoLots, heldPeriodDividends, dividendPayout, autoDividendRecords,
     classifyDividends, freqText, monthsText, divLabel,
     parseHolidays, TradingCalendar, CALENDAR, lastClosedTradingDay, recentMissingDays,
     priceLimits, limitState, tickRound, computeTradeLevels,
+    HEALTH_LEVELS, adjustForDividends, dividendQuality, healthCheck, healthSummary,
     ORDER_SESSIONS, ORDER_STATUS, AP_NAMES, TIF_NAMES, reserveTarget, resolveSession, buildOrders, orderCost, maskAccount,
     holdingValues, HOT_RANKS, ETF_TYPES, etfType, sortBoard,
   };
